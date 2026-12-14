@@ -1642,6 +1642,38 @@
       margin-bottom: 20px;
     }
 
+    .exit-popup-thanks .exit-popup-code {
+      font-family: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.05rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--charcoal);
+      background: rgba(18, 161, 80, 0.08);
+      border: 1px dashed rgba(18, 161, 80, 0.45);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin: 4px auto 10px;
+      display: inline-block;
+      white-space: nowrap;
+      user-select: all;
+    }
+
+    .exit-popup-error {
+      display: none;
+      font-size: 0.85rem;
+      color: #c0392b;
+      margin: -4px 0 10px;
+    }
+
+    .exit-popup-error.show {
+      display: block;
+    }
+
+    .exit-popup-form button[type="submit"]:disabled {
+      opacity: 0.7;
+      cursor: wait;
+    }
+
     @media (max-width: 768px) {
       .exit-popup-modal {
         padding: 36px 28px 32px;
@@ -2281,15 +2313,18 @@
           <input type="text" name="_honey" style="display:none">
           <input type="hidden" name="source" value="exit_popup">
           <input type="email" name="email" placeholder="you@example.com" required>
+          <p class="exit-popup-error" id="exitPopupError" role="alert">Something went wrong sending that. Please try again.</p>
           <button type="submit" class="btn btn-primary">Get My Free Audits</button>
         </form>
         <button class="exit-popup-dismiss" id="exitPopupDismiss">No thanks, I'll skip the bonus audits</button>
       </div>
 
-      <div class="exit-popup-thanks" id="exitPopupThanks">
+      <div class="exit-popup-thanks" id="exitPopupThanks" aria-live="polite">
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
         <p>You're in!</p>
-        <p class="exit-popup-thanks-sub">Check your inbox for your free audits.</p>
+        <p class="exit-popup-thanks-sub" id="exitPopupThanksSub" style="margin-bottom:10px">Your 2 free Smart Audits are on their way to your inbox. Here's your code now:</p>
+        <div class="exit-popup-code">EDGE-TRYFREE-A7K2</div>
+        <p class="exit-popup-thanks-sub">Install TagSpy, open Settings (gear icon), and enter it under Promo Code.</p>
         <a href="https://chromewebstore.google.com/detail/tagspy-hidden-etsy-tags-k/adkcnpgopfdaflmombdojmcnjgipibad" class="btn btn-primary" target="_blank">Install TagSpy →</a>
       </div>
     </div>
@@ -2370,9 +2405,28 @@
         return (Date.now() - enter) >= 8000;
       }
 
+      // Emails this browser already claimed the bonus with. Persists across visits, so a
+      // returning visitor is never shown the popup again and never re-sent the code.
+      var CLAIM_KEY = 'tagspy_popup_claimed';
+      function claimedEmails() {
+        try { return JSON.parse(localStorage.getItem(CLAIM_KEY) || '[]'); } catch (err) { return []; }
+      }
+      function rememberClaim(email) {
+        try {
+          var list = claimedEmails();
+          if (list.indexOf(email) === -1) list.push(email);
+          localStorage.setItem(CLAIM_KEY, JSON.stringify(list));
+        } catch (err) {}
+      }
+      if (claimedEmails().length) {
+        sessionStorage.setItem('ee_email_captured', '1');
+        adaptFinalCTA();
+      }
+
       function shouldShow() {
         return !sessionStorage.getItem('ee_popup_shown')
           && !sessionStorage.getItem('ee_email_captured')
+          && !claimedEmails().length
           && hasBeenLongEnough();
       }
 
@@ -2447,28 +2501,98 @@
         }
       });
 
-      // Form submit, intercept and handle via fetch
+      // Form submit. Two requests, once per email per browser:
+      //  1. the lead responder (Apps Script, etsy-edge/scripts/lead-responder/Code.gs) emails the
+      //     visitor their code, and itself refuses to email the same address twice;
+      //  2. only after a first-time send, FormSubmit sends Elijah the usual lead notification
+      //     (fire and forget: its reply can take over a minute, and its own autoresponse does
+      //     not work for AJAX forms).
+      // Repeat clicks while sending, or a resubmit of an email already claimed here, send nothing.
+      var LEAD_RESPONDER_URL = 'https://script.google.com/macros/s/AKfycbyX4etSdukCGn2azLXq0sAlMjkohKtgUfjxwfh9I9oL5-IjYiJuUWQdLI6scwvcmE1T/exec';
+      var submitBtn = form.querySelector('button[type="submit"]');
+      var errorEl = document.getElementById('exitPopupError');
+      var thanksSub = document.getElementById('exitPopupThanksSub');
+      var sending = false;
+
+      function showThanks(alreadySent) {
+        sessionStorage.setItem('ee_email_captured', '1');
+        if (alreadySent && thanksSub) {
+          thanksSub.textContent = 'We already sent your 2 free Smart Audits to that address. Here\'s your code again:';
+        }
+        content.style.display = 'none';
+        thanks.classList.add('show');
+        adaptFinalCTA();
+      }
+
       form.addEventListener('submit', function(e) {
         e.preventDefault();
-        var formData = new FormData(form);
+        if (sending) return;
+        var email = (form.email.value || '').trim().toLowerCase();
+        if (!email) return;
+        errorEl.classList.remove('show');
 
-        fetch(form.action, {
-          method: 'POST',
-          body: formData,
-          headers: { 'Accept': 'application/json' }
-        }).then(function(res) {
-          if (!res.ok) throw new Error('Server error');
-          sessionStorage.setItem('ee_email_captured', '1');
-          content.style.display = 'none';
-          thanks.classList.add('show');
+        if (claimedEmails().indexOf(email) !== -1) {
+          showThanks(true);
+          return;
+        }
+
+        sending = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Sending...';
+        var formData = new FormData(form);
+        formData.set('email', email);
+
+        var settled = false;
+        function succeed(alreadySent) {
+          if (settled) return;
+          settled = true;
+          rememberClaim(email);
+          showThanks(!!alreadySent);
+          if (alreadySent) return; // this address was handled before: no new lead email either
+          fetch(form.action.replace('formsubmit.co/', 'formsubmit.co/ajax/'), {
+            method: 'POST',
+            body: formData,
+            keepalive: true,
+            headers: { 'Accept': 'application/json' }
+          }).catch(function() {});
           trackEvent('email_capture', {
             event_category: 'conversion',
             event_label: 'exit_popup'
           });
-          adaptFinalCTA();
+        }
+        function fail() {
+          if (settled) {
+            trackEvent('email_capture_error', { event_category: 'conversion', event_label: 'exit_popup' });
+            return;
+          }
+          settled = true;
+          sending = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Get My Free Audits';
+          errorEl.classList.add('show');
+        }
+        // If the responder is slow but has not errored, show the code anyway after 6s;
+        // keepalive lets both requests finish even if the visitor leaves the page.
+        var optimistic = setTimeout(function() { succeed(false); }, 6000);
+
+        fetch(LEAD_RESPONDER_URL, {
+          method: 'POST',
+          body: new URLSearchParams({ email: email, source: 'exit_popup', website: form._honey.value || '' }),
+          keepalive: true
+        }).then(function(res) {
+          return res.json();
+        }).then(function(data) {
+          clearTimeout(optimistic);
+          if (data && data.ok) {
+            succeed(data.status === 'already_sent');
+          } else if (data && data.status === 'daily_cap') {
+            succeed(false); // code is still shown on screen
+          } else {
+            fail();
+          }
         }).catch(function() {
-          // Fallback: submit form natively so FormSubmit handles the redirect
-          form.submit();
+          clearTimeout(optimistic);
+          fail();
         });
       });
 
