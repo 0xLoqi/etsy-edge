@@ -1803,6 +1803,45 @@
       margin: 0;
     }
 
+    .cta-captured-msg .cta-code {
+      display: inline-block;
+      margin: 12px auto 0;
+      padding: 10px 16px;
+      font-family: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.05rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px dashed rgba(58, 213, 127, 0.6);
+      border-radius: 10px;
+      white-space: nowrap;
+      user-select: all;
+    }
+
+    .cta-captured-msg .cta-code-help {
+      color: rgba(255, 255, 255, 0.75);
+      font-weight: 400;
+      font-size: 0.9rem;
+      margin: 10px 0 16px;
+    }
+
+    .cta-email-error {
+      display: none;
+      color: #ff8a80;
+      font-size: 0.9rem;
+      margin: 10px 0 0;
+    }
+
+    .cta-email-error.show {
+      display: block;
+    }
+
+    .cta-email-form button:disabled {
+      opacity: 0.7;
+      cursor: wait;
+    }
+
     @media (max-width: 768px) {
       .cta-email-form {
         flex-direction: column;
@@ -2244,6 +2283,7 @@
           <input type="email" name="email" placeholder="you@example.com" required>
           <button type="submit" class="btn btn-primary">Get My Free Audits</button>
         </form>
+        <p class="cta-email-error" id="ctaEmailError" role="alert">Something went wrong sending that. Please try again.</p>
         <div class="cta-trust-badge">
           <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
           <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
@@ -2256,8 +2296,13 @@
       </div>
 
       <!-- Shown after email captured from any source -->
-      <div class="cta-captured-msg" id="ctaCapturedMsg">
-        <p>You're in! Check your inbox for your free audits.</p>
+      <div class="cta-captured-msg" id="ctaCapturedMsg" aria-live="polite">
+        <p id="ctaCapturedText">You're in! Check your inbox for your free audits.</p>
+        <div id="ctaCodeBlock" hidden>
+          <div class="cta-code">EDGE-TRYFREE-R9X4</div>
+          <p class="cta-code-help">Install TagSpy, open Settings (gear icon), and enter it under Promo Code.</p>
+          <a href="https://chromewebstore.google.com/detail/tagspy-hidden-etsy-tags-k/adkcnpgopfdaflmombdojmcnjgipibad" class="btn btn-primary" target="_blank">Install TagSpy →</a>
+        </div>
       </div>
     </div>
   </section>
@@ -2388,6 +2433,93 @@
     // Run on page load (handles page refreshes within session)
     adaptFinalCTA();
 
+    // --- Lead delivery (shared by the exit popup and the final CTA) ---
+    // Per form submit, at most two requests:
+    //  1. the lead responder (Apps Script, etsy-edge/scripts/lead-responder/Code.gs) emails the
+    //     visitor the code for this offer, and itself refuses to email an address twice per offer;
+    //  2. only after a first-time send, FormSubmit sends Elijah the usual lead notification
+    //     (fire and forget: its reply can take over a minute, and its own autoresponse does
+    //     not work for AJAX forms).
+    // This browser also remembers each email+offer it claimed, so a resubmit sends nothing at all,
+    // and repeat clicks while a request is in flight are ignored.
+    var LEAD_RESPONDER_URL = 'https://script.google.com/macros/s/AKfycbyX4etSdukCGn2azLXq0sAlMjkohKtgUfjxwfh9I9oL5-IjYiJuUWQdLI6scwvcmE1T/exec';
+    var CLAIM_KEY = 'tagspy_popup_claimed'; // entries: '<email>' (exit popup) or '<email>|<source>'
+    function claimedEmails() {
+      try { return JSON.parse(localStorage.getItem(CLAIM_KEY) || '[]'); } catch (err) { return []; }
+    }
+    function rememberClaim(key) {
+      try {
+        var list = claimedEmails();
+        if (list.indexOf(key) === -1) list.push(key);
+        localStorage.setItem(CLAIM_KEY, JSON.stringify(list));
+      } catch (err) {}
+    }
+
+    // ui: { start(), done(alreadySent), failed() }
+    function sendLead(form, source, ui) {
+      if (form.dataset.sending) return;
+      var email = (form.email.value || '').trim().toLowerCase();
+      if (!email) return;
+      var key = source === 'exit_popup' ? email : email + '|' + source;
+      if (claimedEmails().indexOf(key) !== -1) {
+        ui.done(true);
+        return;
+      }
+
+      form.dataset.sending = '1';
+      ui.start();
+      var formData = new FormData(form);
+      formData.set('email', email);
+
+      var settled = false;
+      function succeed(alreadySent) {
+        if (settled) return;
+        settled = true;
+        rememberClaim(key);
+        ui.done(!!alreadySent);
+        if (alreadySent) return; // handled before: no new lead email either
+        fetch(form.action.replace('formsubmit.co/', 'formsubmit.co/ajax/'), {
+          method: 'POST',
+          body: formData,
+          keepalive: true,
+          headers: { 'Accept': 'application/json' }
+        }).catch(function() {});
+        trackEvent('email_capture', { event_category: 'conversion', event_label: source });
+      }
+      function fail() {
+        if (settled) {
+          trackEvent('email_capture_error', { event_category: 'conversion', event_label: source });
+          return;
+        }
+        settled = true;
+        delete form.dataset.sending;
+        ui.failed();
+      }
+      // If the responder is slow but has not errored, show the code anyway after 6s;
+      // keepalive lets both requests finish even if the visitor leaves the page.
+      var optimistic = setTimeout(function() { succeed(false); }, 6000);
+
+      fetch(LEAD_RESPONDER_URL, {
+        method: 'POST',
+        body: new URLSearchParams({ email: email, source: source, website: form._honey.value || '' }),
+        keepalive: true
+      }).then(function(res) {
+        return res.json();
+      }).then(function(data) {
+        clearTimeout(optimistic);
+        if (data && data.ok) {
+          succeed(data.status === 'already_sent');
+        } else if (data && data.status === 'daily_cap') {
+          succeed(false); // code is still shown on screen
+        } else {
+          fail();
+        }
+      }).catch(function() {
+        clearTimeout(optimistic);
+        fail();
+      });
+    }
+
     // --- Exit-Intent Popup ---
     (function() {
       var overlay = document.getElementById('exitPopup');
@@ -2405,19 +2537,7 @@
         return (Date.now() - enter) >= 8000;
       }
 
-      // Emails this browser already claimed the bonus with. Persists across visits, so a
-      // returning visitor is never shown the popup again and never re-sent the code.
-      var CLAIM_KEY = 'tagspy_popup_claimed';
-      function claimedEmails() {
-        try { return JSON.parse(localStorage.getItem(CLAIM_KEY) || '[]'); } catch (err) { return []; }
-      }
-      function rememberClaim(email) {
-        try {
-          var list = claimedEmails();
-          if (list.indexOf(email) === -1) list.push(email);
-          localStorage.setItem(CLAIM_KEY, JSON.stringify(list));
-        } catch (err) {}
-      }
+      // Any claim in this browser (popup or final CTA) means the popup never shows again.
       if (claimedEmails().length) {
         sessionStorage.setItem('ee_email_captured', '1');
         adaptFinalCTA();
@@ -2501,18 +2621,9 @@
         }
       });
 
-      // Form submit. Two requests, once per email per browser:
-      //  1. the lead responder (Apps Script, etsy-edge/scripts/lead-responder/Code.gs) emails the
-      //     visitor their code, and itself refuses to email the same address twice;
-      //  2. only after a first-time send, FormSubmit sends Elijah the usual lead notification
-      //     (fire and forget: its reply can take over a minute, and its own autoresponse does
-      //     not work for AJAX forms).
-      // Repeat clicks while sending, or a resubmit of an email already claimed here, send nothing.
-      var LEAD_RESPONDER_URL = 'https://script.google.com/macros/s/AKfycbyX4etSdukCGn2azLXq0sAlMjkohKtgUfjxwfh9I9oL5-IjYiJuUWQdLI6scwvcmE1T/exec';
       var submitBtn = form.querySelector('button[type="submit"]');
       var errorEl = document.getElementById('exitPopupError');
       var thanksSub = document.getElementById('exitPopupThanksSub');
-      var sending = false;
 
       function showThanks(alreadySent) {
         sessionStorage.setItem('ee_email_captured', '1');
@@ -2526,73 +2637,18 @@
 
       form.addEventListener('submit', function(e) {
         e.preventDefault();
-        if (sending) return;
-        var email = (form.email.value || '').trim().toLowerCase();
-        if (!email) return;
         errorEl.classList.remove('show');
-
-        if (claimedEmails().indexOf(email) !== -1) {
-          showThanks(true);
-          return;
-        }
-
-        sending = true;
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'Sending...';
-        var formData = new FormData(form);
-        formData.set('email', email);
-
-        var settled = false;
-        function succeed(alreadySent) {
-          if (settled) return;
-          settled = true;
-          rememberClaim(email);
-          showThanks(!!alreadySent);
-          if (alreadySent) return; // this address was handled before: no new lead email either
-          fetch(form.action.replace('formsubmit.co/', 'formsubmit.co/ajax/'), {
-            method: 'POST',
-            body: formData,
-            keepalive: true,
-            headers: { 'Accept': 'application/json' }
-          }).catch(function() {});
-          trackEvent('email_capture', {
-            event_category: 'conversion',
-            event_label: 'exit_popup'
-          });
-        }
-        function fail() {
-          if (settled) {
-            trackEvent('email_capture_error', { event_category: 'conversion', event_label: 'exit_popup' });
-            return;
+        sendLead(form, 'exit_popup', {
+          start: function() {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Sending...';
+          },
+          done: showThanks,
+          failed: function() {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Get My Free Audits';
+            errorEl.classList.add('show');
           }
-          settled = true;
-          sending = false;
-          submitBtn.disabled = false;
-          submitBtn.textContent = 'Get My Free Audits';
-          errorEl.classList.add('show');
-        }
-        // If the responder is slow but has not errored, show the code anyway after 6s;
-        // keepalive lets both requests finish even if the visitor leaves the page.
-        var optimistic = setTimeout(function() { succeed(false); }, 6000);
-
-        fetch(LEAD_RESPONDER_URL, {
-          method: 'POST',
-          body: new URLSearchParams({ email: email, source: 'exit_popup', website: form._honey.value || '' }),
-          keepalive: true
-        }).then(function(res) {
-          return res.json();
-        }).then(function(data) {
-          clearTimeout(optimistic);
-          if (data && data.ok) {
-            succeed(data.status === 'already_sent');
-          } else if (data && data.status === 'daily_cap') {
-            succeed(false); // code is still shown on screen
-          } else {
-            fail();
-          }
-        }).catch(function() {
-          clearTimeout(optimistic);
-          fail();
         });
       });
 
@@ -2608,26 +2664,32 @@
     (function() {
       var form = document.getElementById('ctaEmailForm');
       if (!form) return;
+      var btn = form.querySelector('button[type="submit"]');
+      var errorEl = document.getElementById('ctaEmailError');
+      var text = document.getElementById('ctaCapturedText');
+      var codeBlock = document.getElementById('ctaCodeBlock');
 
       form.addEventListener('submit', function(e) {
         e.preventDefault();
-        var formData = new FormData(form);
-
-        fetch(form.action, {
-          method: 'POST',
-          body: formData,
-          headers: { 'Accept': 'application/json' }
-        }).then(function(res) {
-          if (!res.ok) throw new Error('Server error');
-          sessionStorage.setItem('ee_email_captured', '1');
-          adaptFinalCTA();
-          trackEvent('email_capture', {
-            event_category: 'conversion',
-            event_label: 'final_cta'
-          });
-        }).catch(function() {
-          // Fallback: submit form natively
-          form.submit();
+        errorEl.classList.remove('show');
+        sendLead(form, 'final_cta', {
+          start: function() {
+            btn.disabled = true;
+            btn.textContent = 'Sending...';
+          },
+          done: function(alreadySent) {
+            text.textContent = alreadySent
+              ? 'You\'re in! We already sent your 3 free Smart Audits to that address. Here\'s your code again:'
+              : 'You\'re in! Your 3 free Smart Audits are on their way to your inbox. Here\'s your code now:';
+            codeBlock.hidden = false;
+            sessionStorage.setItem('ee_email_captured', '1');
+            adaptFinalCTA();
+          },
+          failed: function() {
+            btn.disabled = false;
+            btn.textContent = 'Get My Free Audits';
+            errorEl.classList.add('show');
+          }
         });
       });
     })();
