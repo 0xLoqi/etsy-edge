@@ -49,10 +49,11 @@
       <h2>Data We Collect</h2>
       <p>TagSpy collects the minimum data necessary to provide its features:</p>
       <ul>
-        <li><strong>Anonymous install identifier</strong> — On first install, the extension generates a random UUID (not tied to your identity, email, or Etsy account). This ID is used for the referral credit system and to authenticate requests to our backend. It is synced across your Chrome devices via Chrome Sync and stored on our server.</li>
+        <li><strong>Anonymous install identifier</strong> — On first install, the extension generates a random UUID (not tied to your identity, email, or Etsy account). This ID is used for the referral credit system and to authenticate requests to our backend. It is synced across your Chrome devices via Chrome Sync and stored on our server. A second random ID, unique to each install and not synced, is attached to the usage events described below.</li>
         <li><strong>Listing data for AI features</strong> — When you use Smart Audit or Listing Creator (paid/promotional features), the text of that one listing (title, description, tags, materials, and category) is sent through our backend to the Anthropic API for analysis. Starting with version 1.0.6, that text comes only from what you type, paste in, or import from your own shop file, and text read from Etsy pages is not sent. This data passes through our server but is never stored or logged.</li>
         <li><strong>Referral attribution</strong> — If you install via a referral link, the extension reads a referral code from tagspy.app localStorage (and removes it immediately) to credit the referrer. Only the anonymous referrer UUID is transmitted.</li>
-        <li><strong>Anonymous install-source attribution</strong> — If you visited tagspy.app before installing, the extension reads a source label (for example "producthunt" or "google") that the site stored in its own localStorage, and reports anonymous usage events (install, first use, upgrade) tagged with that label. These events contain no identifiers, no listing data, and nothing about you — they are pure counts that tell us which marketing channel works.</li>
+        <li><strong>Anonymous install-source attribution</strong> — If you visited tagspy.app before installing, the extension reads a source label (for example "producthunt" or "google") that the site stored in its own localStorage, and tags its usage events with that label.</li>
+        <li><strong>Usage events</strong> — The extension reports when it is installed, first used, used for a Smart Audit, upgraded, or uninstalled, plus your answer if you respond to a one-question survey. Each event carries the extension version and the random install ID, so we can see how many installs go on to use TagSpy. Events contain no listing data, name, email, or Etsy account details.</li>
         <li><strong>Uninstall survey</strong> — When you uninstall, Chrome may open a one-question feedback page on tagspy.app. Answering is optional and anonymous.</li>
         <li><strong>Payment data</strong> — Handled entirely by ExtensionPay/Stripe. We never see or store your payment information.</li>
       </ul>
@@ -72,7 +73,7 @@
       <h3>Server-side (Cloudflare Workers KV)</h3>
       <ul>
         <li>Referral records keyed by anonymous UUID: referral chain, credit counts, and credit expiry dates. No listing data, no personal information.</li>
-        <li>Anonymous attribution events (install, first use, upgrade, uninstall reason) tagged with a marketing source label. No identifiers of any kind; auto-deleted after 13 months.</li>
+        <li>Usage events (install, first use, Smart Audit run, upgrade, survey answer, uninstall reason) with a marketing source label, the extension version, and the random install ID. No listing data; auto-deleted after 13 months.</li>
       </ul>
       <p>Listing data and AI prompts are <strong>not</strong> stored or logged on our server. They are forwarded to the Anthropic API in real time and discarded.</p>
 
@@ -88,7 +89,7 @@
         <li><strong>storage</strong> — Save settings, cache results, and track usage locally in your browser.</li>
         <li><strong>activeTab</strong> — Read the Etsy listing page you have open, when you click Score this listing, to find related searches and calculate its SEO score.</li>
         <li><strong>sidePanel</strong> — Display the main TagSpy interface as a Chrome side panel.</li>
-        <li><strong>scripting</strong> — Execute a small script on tagspy.app tabs (only) to read and remove referral and install-source attribution data from localStorage on install.</li>
+        <li><strong>scripting</strong> — Read the Etsy listing you have open when you click Score this listing, and, once after install, read and remove referral and install-source data from localStorage on tagspy.app tabs.</li>
       </ul>
       <h3>Host Permissions</h3>
       <ul>
